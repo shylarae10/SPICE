@@ -1,6 +1,8 @@
 
 <em>SPIce</em> is a modular-based Python package for performing shallow diving-wave analysis of node-type data from hammer seismics. <em>SPIce</em> was developed to study the firn and shallow ice structures in ice sheets and permafrost. Every step in the seismic refraction workflow is included, beginning with
 data handling and processing, first break picking of diving waves, travel-time curve fitting and seismic velocity analysis, and various plot operations. Data visualisation provides an interactive graphical platform for users if they wish to manually pick and export first breaks while viewing the detailed shape of waveforms.
+
+<em>SPIce</em> Class Modules:
 <ul>
     <li><em>spice</em> is the main class for performing data extraction, handling and processing whilst calling upon the other embedded classes. </li>
     <li><em>inversion</em> is the class that employs the analytic Herglotz-Wiechert inversion (HWI) algorithm to calculate the 1-D depth-velocity and depth-density profiles from the diving waves </li>
