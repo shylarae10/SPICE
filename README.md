@@ -10,6 +10,15 @@ data handling and processing, first break picking of diving waves, travel-time c
     <li><em>pykonal_plotter</em> is an optional class for users who would like to visualise the travel-time field using seismic
     ray tracing algorithms from <em>PyKonal</em> (White et al., 2022).</li>
 </ul>
+
+Include text file with list of files needed to run SPIce.
+<ul>
+    <li>Path to seismic waveform data</li>
+    <li>Path to seismic node metadata with locations</li>
+    <li>Path to hammer shot metadata containing any information about hammer shot times and number of strikes</li>
+    <li>Option to include path to tilt angles of seismic nodes</li>
+</ul>
+
 The following section provides information on how to call the main method, trace_lineup_plot.
 
     trace_lineup_plot(stream, outfile=None, stackedchannel=None, newchannel=None,
