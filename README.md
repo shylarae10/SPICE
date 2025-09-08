@@ -1,13 +1,13 @@
-Seismic Wiggle Plotter
 
-The Seismic Wiggle Plotter is an interactive application that plots an ObsPy stream and allows the user to manually pick first arrivals of traces. It has multiple functionalities, including:
-
-1. Plot individual and/or stacked traces.
-2. Pick first arrivals. Save figure of trace lineup plot and selected travel times as a CSV file.
-3. Rescale y-axis of travel time to start at first arrival time from source location.
-4. Fit a polynomial to points (not recommended but quick approach).
-5. Display seismic-derived traveltime on trace lineup plot.
-
+<em>SPIce</em> is a modular-based Python package for performing shallow diving-wave analysis of node-type data from hammer seismics. <em>SPIce</em> was developed to study the firn and shallow ice structures in ice sheets and permafrost. Every step in the seismic refraction workflow is included, beginning with
+data handling and processing, first break picking of diving waves, travel-time curve fitting and seismic velocity analysis, and various plot operations. Data visualisation provides an interactive graphical platform for users if they wish to manually pick and export first breaks while viewing the detailed shape of waveforms.
+<ul>
+    <li><em>spice</em> is the main class for performing data extraction, handling and processing whilst calling upon the other embedded classes. </li>
+    <li><em>inversion</em> is the class that employs the analytic Herglotz-Wiechert inversion (HWI) algorithm to calculate the 1-D depth-velocity and depth-density profiles from the diving waves </li>
+    <li><em>spicey_plotter</em> is the class that contains our interactive platform for data visualisation.</li>    
+    <li><em>pykonal_plotter</em> is an optional class for users who would like to visualise the travel-time field using seismic
+    ray tracing algorithms from <em>PyKonal</em> (White et al., 2022).</li>
+</ul>
 The following section provides information on how to call the main method, trace_lineup_plot.
 
     trace_lineup_plot(stream, outfile=None, stackedchannel=None, newchannel=None,
