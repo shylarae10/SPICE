@@ -1,0 +1,13 @@
+name: seis
+channels:
+  - conda-forge
+dependencies:
+  - python
+  - numpy
+  - scipy
+  - matplotlib
+  - obspy
+  - pandas
+  - pyproj
+  - geopy
+  - pip

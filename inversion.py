@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""
+Created on Mon Jun 15 12:43:41 2026
+
+@author: shyla
+"""
 
 import math
 import numpy as np
@@ -8,7 +13,7 @@ idx = pd.IndexSlice
 import functools
 import matplotlib.pyplot as plt
 import scipy
-from scipy import interpolate,integrate 
+from scipy import interpolate, integrate, optimize 
 
 class inversion:
     """
@@ -58,6 +63,12 @@ class inversion:
         a = self.a
         s = a[0]*a[1]*np.exp(-a[1]*x) + a[2]*a[3]*np.exp(-a[3]*x) + a[4]
         t = s*vel # apparent velocity/velocity progating along surface
+        
+        # arccosh requires t >= 1
+        if np.any(t < 1):
+            t = np.maximum(t, 1.0 + 1e-10)  # Clamp to valid range
+    
+    
         y = np.arccosh(t)
     
         return y
@@ -123,10 +134,197 @@ class inversion:
     
         # Empirically-derived density calculation from Kohnen (1972)
         # Seismic velocity values from zvel() method
-        Vcomplex = np.asarray((self.Vice - self.v)/2.25,dtype=complex)
-        ro = roi*np.power(1+np.power(Vcomplex,1.22),-1)
+        Vcomplex = np.asarray((self.Vice - self.v)/2.25, dtype=complex)
+        ro = roi * np.power(1 + np.power(Vcomplex, 1.22), -1)
         self.ro = ro.real
         # ro = (0.239*v) - 0.002 # Byrd station, Kohnen 1973) 
+        
+        if hasattr(self, 'vs'):
+            Vs_complex = np.asarray((self.Vs_ice - self.vs)/0.95, dtype=complex)
+            ro_s = roi * np.power(1 + np.power(Vs_complex, 1.17), -1)
+            self.ro_s = ro_s.real
+            
+
+    def firn_air_content(self, ro_p, zp, ro_s=None, zs=None):
+        """
+        Compute porosity and firn air content from the density-depth profile 
+        for P-wave and/or S-wave velocities
+        
+        Parameters:
+        -----------
+        None
+        
+        Returns:
+        --------
+        
+        """
+        
+        # Density of ice
+        roi = 917 # in kg/m3
+
+        # P-wave porosity at each depth
+        self.zp = zp 
+        self.ro_p = ro_p
+        self.phi = (roi - self.ro_p) / roi
+        zp_max = self.z[-1]        
+        
+        # Interpolate phi as a callable for integrate.quad
+        phi_func = interpolate.interp1d(self.z, self.phi, bounds_error=False, fill_value=0.0)
+        self.FAC, fac_err = integrate.quad(phi_func, 0, zp_max)
+        print(f"FAC to {zp_max:.1f} m depth: {self.FAC:.3f} m (+/-{fac_err:.2e})")
+    
+        # S-wave porosity (if S-wave density profile exists)
+        if (ro_s is not None) and (zs is not None):
+            self.zs = zs
+            self.ro_s = ro_s
+            
+            self.phi_s = (roi - self.ro_s) / roi
+            zs_max = self.zs[-1]
+    
+            phi_s_func = interpolate.interp1d(self.zs, self.phi_s, bounds_error=False, fill_value=0.0)
+            self.FAC_s, fac_err_s = integrate.quad(phi_s_func, 0, zs_max)
+            print(f"FAC (S-wave) to {zs_max:.1f} m depth: {self.FAC_s:.3f} m (+/-{fac_err_s:.2e})")
+            
+        return 
+
+
+    def firn_age(self, rho_surface, accumulation, T_mean, rho_crit=0.55, rho_pco=0.83):
+        """
+        Estimate firn age-depth profile using the Herron-Langway (1980)
+        steady-state firn densification model
+    
+        Parameters
+        ----------
+        rho_surface : float
+            Surface snow density (Mg/m3)
+        accumulation : float
+            Mean annual accumulation rate A (m w.e. yr-1).
+        T_mean : float
+            Mean annual site temperature (K)
+        z_max : float, optional
+            Density at pore close-off depth (Mg/m3)
+        
+        Returns
+        -------
+        self.age : np.array
+            Firn age at each depth in years
+        self.z_age : np.array
+            Corresponding depth values (m)
+
+        """
+        
+        R = 8.314 # J/K mol
+        roi = 0.917 # Mg/m3
+    
+        z = self.z
+        rho = self.ro / 1000 # kg/m3 to Mg/m3
+
+        # Density must be in (0, roi) for the log transform to be defined
+        valid = ((z >= 0) & (rho > 0) & (rho < rho_pco))
+        z_valid = z[valid]
+        ro_valid = rho[valid]
+        k = np.zeros_like(ro_valid)
+        C = np.zeros_like(ro_valid)
+        
+        if len(z_valid) < 2:
+            raise ValueError("Insufficient valid depth-density pairs for regression.")
+    
+        # Log-linear transform 
+        y = np.log(ro_valid / (roi - ro_valid))
+    
+        # Linear regression to solve for C in Herron and Langway (1980) model        
+        # Least squares through origin: C = (zTy) / (zTz)
+        C = np.zeros_like(ro_valid)
+        
+        # Compute derivative dy/dz numerically
+        dydzvalid = np.gradient(y, z_valid)
+        
+        # Zone 1
+        mask1 = ro_valid <= rho_crit
+        C0 = np.mean(dydzvalid[mask1])  # mean slope in zone 1
+        ix = np.sum(mask1)
+        
+        # Zone 2
+        mask2 = (ro_valid > rho_crit) & (ro_valid < rho_pco)
+        C1 = np.mean(dydzvalid[mask2])  # mean slope in zone 2
+        
+        C = np.zeros_like(ro_valid)
+        C[:ix] = C0
+        C[ix:] = C1
+        self.C = C
+    
+        # Fitted density profile from C 
+        # rho_fit = rho_ice * exp(C*z) / (1 + exp(C*z))
+        self.ro_fit = np.full_like(rho, np.nan, dtype=float)
+        ro_fit = roi * np.exp(C * z_valid) / (1 + np.exp(C * z_valid))
+        self.ro_fit[:len(ro_valid)] = ro_fit
+        
+        # Regression diagnostics
+        y_pred = C * z_valid
+        r2 = 1 - (np.sum((y - y_pred) ** 2) / np.sum((y - np.mean(y)) ** 2)) 
+    
+        print(f"Densification rates C0: {C0:.3f} 1/m and C1: {C1:.3f} 1/m")
+        print(f"R-squared : {r2:.3f}")
+        
+        # Zone-dependent rate constant
+        # Zones 1 and 2    
+        k[:ix] = 11  * np.exp(-10160 / (R * T_mean))
+        k[ix:] = 575 * np.exp(-21400 / (R * T_mean))
+                        
+        a = ((np.log(self.C) - np.log(k * roi)) / np.log(accumulation)) + 1
+    
+        # Firn age
+        denom = k * accumulation**a
+        rho0_term = np.log(roi - rho_surface)
+        rho_term = np.log(np.maximum(roi - ro_valid, 1e-6)) # avoid log(0)
+    
+        # Firn age at each depth in years
+        self.age = np.full_like(rho, np.nan, dtype=float)
+        self.z_age = np.full_like(rho, np.nan, dtype=float)
+        self.ro_bco = np.full_like(rho, np.nan, dtype=float)
+
+        age = (rho0_term - rho_term) / denom
+        self.age[:len(ro_valid)] = age
+        self.z_age[:len(ro_valid)] = z_valid
+        self.ro_bco[:len(ro_valid)] = ro_valid
+        
+        print(f"Age at {int(z_valid[-1])} m depth : {int(age[-1])} yr")
+    
+        return self.age, self.z_age
+
+
+    def elastic_moduli(self, vp, ro_p, vs, ro_s):
+        """
+        Compute elastic moduli from P- and S-wave velocity-depth profiles
+        
+        Parameters
+        ----------
+    
+        Returns
+        ------
+        self.mu    : shear modulus  [Pa]
+        self.K     : bulk modulus   [Pa]
+        self.sigma : Poisson's ratio [dimensionless]
+        vp         : P-wave velocity on self.z grid [m/s]
+        ro_p       : P-wave density on self.z grid [kg/m3]        
+        vs         : S-wave velocity on self.z grid [m/s]
+        ro_s       : S-wave density on self.z grid [kg/m3]                
+        """
+        
+        # Convert velocities to m/s
+        vp_ms = vp * 1e3 # m/s
+        vs_ms = vs * 1e3 # m/s
+    
+        self.mu = ro_s * vs_ms**2 # Pa
+        self.K = ro_p * vp_ms**2 - (4/3) * ro_s * vs**2 # Pa
+        self.sigma = (vp**2 - 2*vs**2) / (2*(vp**2 - vs**2))
+    
+        print(f"Shear modulus range : {self.mu.min()/1e6:.2f} – {self.mu.max()/1e6:.2f} MPa")
+        print(f"Bulk modulus range : {self.K.min()/1e6:.2f} – {self.K.max()/1e6:.2f} MPa")
+        print(f"Poisson's ratio range : {self.sigma.min():.2f} – {self.sigma.max():.2f}")
+    
+        return self.mu, self.K, self.sigma
+
         
     def twoway(self):
         """
@@ -147,6 +345,18 @@ class inversion:
         zunique, ind = np.unique(self.z, return_index=True)
         vunique = self.v[ind]
         
+        # Filter out NaN/inf values
+        valid = np.isfinite(zunique) & np.isfinite(vunique) & (zunique > 0)
+        zunique = zunique[valid]
+        vunique = vunique[valid]
+        
+        if len(zunique) < 2:
+            raise ValueError("Insufficient valid depth-velocity pairs")
+        
+        zmax = np.floor(zunique[-1])
+        if not np.isfinite(zmax) or zmax < 1:
+            raise ValueError(f"Invalid zmax: {zmax}")
+            
         zmax = np.floor(zunique[-1])
         print(zmax)
         zi = np.arange(0.5,(zmax-0.5) + 1)
@@ -209,7 +419,9 @@ class inversion:
         
         return self.error
         
-    def DivingWaveAnalysis(self, df, Vice=3800/1000, plot_results=False, fpath=None):
+    def DivingWaveAnalysis(self, df, Vice=3800/1000, Vs_ice=1900/1000, 
+                           rho_surface=None, accumulation=None, T_mean=None,
+                           plot_results=False, fpath=None):
         """
         Diving-wave analysis workflow for seismic velocity and density profiles
         from shallow seismic surveys with polar and permafrost applications
@@ -224,8 +436,16 @@ class inversion:
             - 'x' : Source-receiver offsets [m]
             - 't' : First arrival travel times [ms]
         Vice : float, default=3.8
-            Reference velocity for glacial ice [m/ms]
+            Reference P-wave velocity for glacial ice [m/ms]
             Typical range: 3.7-3.9 m/ms for Antarctic ice
+        Vs_ice : float, default=1.9
+            Reference S-wave velocity for glacial ice [m/ms]
+        rho_surface : float, optional
+            Surface snow density (kg/m3). Required for firn_age calculation
+        accumulation : float, optional
+            Mean annual accumulation rate (m w.e. yr-1). Required for firn_age calculation
+        T_mean : float, optional
+            Mean annual site temperature (K). Required for firn_age calculation                        
         plot_results : bool, default=False
             Whether to generate and display analysis plots
         fpath : str, optional
@@ -260,43 +480,65 @@ class inversion:
             - 'ztwtt (m)' : Two-way travel time depths
             - 'twtt (ms)' : Two-way travel times
         """
-                
-        self.df = df
+          
+        df['x'] = np.abs(df['x'])  # Force positive offsets
+        df = df[df['x'] > 0]       # Remove zero offsets
+        df = df[df['t'] > 0]       # Remove zero/negative travel times
+        df = df.groupby('x')['t'].mean().reset_index()
+        self.df = df.sort_values('x').reset_index(drop=True)
+
+        if len(self.df) < 5:
+            raise ValueError(f"Insufficient data points: {len(self.df)}")
+    
         self.fpath = fpath
         self.Vice = Vice
+        self.Vs_ice = Vs_ice
         self.plot_results = plot_results
         
-        value = self.df.copy()
-        row = 0
-        for k in self.df.index[:-1]:
-            if self.df.loc[k,"x"] == self.df.loc[k+1,"x"]:
-                value.loc[k,"x"] = self.df.loc[k,"x"]
-                value.loc[k,"t"] = self.df.loc[k:k+1,"t"].mean()
-                row += 1
-                
-            if k>1 and self.df.loc[k,"x"] == self.df.loc[k-1,"x"]:
-                value.loc[row,"x"] = self.df.loc[k-1,"x"]
-                value.loc[row,"t"] = self.df.loc[k-1,"t"]
-                row += 1
-                
-            else:
-                value.loc[row,"x"] = self.df.loc[k,"x"]
-                value.loc[row,"t"] = self.df.loc[k,"t"]
-                row += 1
-        # Distance and travel times are now in vectors x and t
-        value = value.drop_duplicates("x")  
-        value = value.sort_values(by='x')
-        x = value['x'].values
-        self.x = x.astype(float)
-        t = value['t'].values
-        self.t = t.astype(float)
-        
+        self.x = self.df['x'].values.astype(float)
+        self.t = self.df['t'].values.astype(float)
+        print(f"{self.x} and {self.t}")
         a = np.zeros(5)
         p = np.array([10, 0.09, 30, 0.007],dtype=float) # Use temp parameter p
         self.tdata = self.t - self.x / self.Vice # subtracting parameter a5 because we are not changing it
         a[:4] = scipy.optimize.fmin(self.analyfun,x0=p) # uses the Nelder-Mead simplex algorithm to find the minimum
+        
+        # # Estimate initial parameters from data
+        # x_max = self.x.max()
+        # t_max = self.tdata.max()
+        
+        # p0 = np.array([
+        #     t_max * 0.3,    # A1: ~30% of max reduced travel time
+        #     3.0 / x_max,    # A2: decay length ~ 1/3 of max offset
+        #     t_max * 0.5,    # A3: ~50% of max reduced travel time  
+        #     0.3 / x_max,    # A4: slower decay
+        # ], dtype=float)
+        
+        # # Add bounds to keep parameters physical
+        # bounds = [
+        #     (0.1, t_max * 2),      # A1 > 0
+        #     (1e-4, 1.0),           # A2 > 0, reasonable decay rate
+        #     (0.1, t_max * 2),      # A3 > 0
+        #     (1e-5, 0.1),           # A4 > 0, slower decay
+        # ]
+        
+        # result = optimize.minimize(self.analyfun, x0=p0, method='L-BFGS-B', bounds=bounds)
+        # if not result.success:
+        #     print(f"Warning: Optimizer did not converge: {result.message}")
+            
+        # a[:4] = result.x   
         a[4] = 1 / self.Vice
         self.a = a   
+        
+        # Diagnostic: check if the fit is physical
+        print(f"Fitted parameters: {self.a}")
+        test_x = np.linspace(0.1, self.x.max(), 50)
+        test_slowness = a[0]*a[1]*np.exp(-a[1]*test_x) + a[2]*a[3]*np.exp(-a[3]*test_x) + a[4]
+        print(f"Slowness range: {test_slowness.min():.6f} to {test_slowness.max():.6f}")
+        print(f"Velocity range: {1/test_slowness.max():.2f} to {1/test_slowness.min():.2f} m/ms")
+        
+        if np.any(test_slowness <= 0):
+            raise ValueError("Fitted model has non-positive slowness - unphysical result")
         
         # else: # for case when Vice is allowed to be optimized
         #     p = np.array([10, 0.09, 30, 0.007, 1/self.Vice],dtype=float) # Use temp parameter p for test 4
@@ -315,7 +557,25 @@ class inversion:
         
         # Now run an empirically-derived function to provide density profile
         self.zdensity()
-                        
+            
+        # Compute porosity and firn air content
+        # self.firn_air_content()
+        
+        # Compute firn age if site parameters are provided
+        if all(site_params is not None for site_params in [rho_surface, accumulation, T_mean]):
+            self.firn_age(rho_surface, accumulation, T_mean)
+            
+        else:
+            print("Skipping firn age: rho_surface, accumulation, and T_mean not provided.")                
+
+        # Compute elastic moduli if S-wave velocity profile is provided
+        if hasattr(self, 'vs') and hasattr(self, 'ro_s'):
+            self.elastic_moduli()
+            
+        else:
+            print("Skipping elastic_moduli: S-wave velocity and density profiles not provided.")
+
+            
         # Now run a function to calculate two-way travel time
         self.twtt, self.ztwtt = self.twoway() 
             
@@ -401,7 +661,7 @@ class inversion:
         # Output as a csv file
         m1, m2, m3, m4 = len(self.x), len(xi), len(self.z), len(self.ztwtt)
         outputs = pd.DataFrame(index=np.arange(0,np.max([m1,m2,m3,m4])),
-                                     columns=['Offset (m)','tt (ms)','xmodel (m)','ttmodel (ms)','z (m)','v (m/s)','ro (kg/m3)','ztwtt (m)','twtt (ms)'])
+                                     columns=['Offset (m)','tt (ms)','xmodel (m)','ttmodel (ms)','z (m)','ro (kg/m3)','ztwtt (m)','twtt (ms)'])
         outputs.loc[0:m1-1,'Offset (m)'] = self.x
         outputs.loc[0:m1-1,'tt (ms)'] = self.t
         outputs.loc[0:m2-1,'xmodel (m)'] = xi
@@ -417,7 +677,7 @@ class inversion:
         self.outputs.to_csv(self.fpath + '.csv')
         
         # writing outputs to comma-delimited text file
-        outfile = self.fpath +'fitted-traveltime-curve-parameters.txt'
+        outfile = self.fpath +'-fitted-traveltime-curve-parameters.txt'
         with open(outfile,'w') as file:
             # Write data to text file
             file.write('A1, A2, A3 ,A4, A5,\n')
@@ -430,4 +690,3 @@ class inversion:
             file.write(f'{self.error:8.4f}\n')
 
         return self.outputs
-       
