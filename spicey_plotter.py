@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""
+Created on Mon Jun 15 12:52:51 2026
+
+@author: shyla
+"""
 
 import pandas as pd
 import obspy
@@ -13,6 +18,7 @@ import csv
 import os
 from pathlib import Path
 from numpy.polynomial import Polynomial
+from scipy.optimize import curve_fit
 
 class spicey_plotter:
     """
@@ -46,11 +52,11 @@ class spicey_plotter:
         self.scatter_plot = None
         self.fig = None
         self.selected_point = None
-        self.poly_line = None
+        self.parabola_line = None
         self.fitted_line = None
         self.zero_time_line = None
-        self.has_poly_fit = False       # Flag to track if polynomial has been fitted
-        self.has_hwi_fit = False        # Flag to track if polynomial has been fitted
+        self.has_parabola_fit = False       # Flag to track if polynomial has been fitted
+        self.has_hwi_fit = False        # Flag to track if hwi curve has been fitted
         self.figure_closed = False      # Flag to ensure figure will close properly 
 
         # Add a DataFrame to store the points
@@ -99,21 +105,22 @@ class spicey_plotter:
                     # Iterate through specific stations and offsets to find the closest ones
                     find_closest_offset = lambda x: min(
                         [tr for j,tr in enumerate(self.stream)],
-                    key=lambda tr: abs(tr.stats.distance / 1e3 - x)
+                    key=lambda tr: abs(tr.stats.distance - x)
                     ).stats.distance 
                     
                     find_closest_station = lambda x: min(
                         [tr for j,tr in enumerate(self.stream)],
-                    key=lambda tr: abs(tr.stats.distance / 1e3 - x)
+                    key=lambda tr: abs(tr.stats.distance - x)
                     ).stats.station
                     
-                    closest_offset = int(find_closest_offset(x)) # in m 
+                    closest_offset = x#int(find_closest_offset(x)) # in m 
                     closest_station = find_closest_station(x)
                     
                     print(f"Added point at: Distance (km)={x}, Offset (m)={closest_offset}, Travel time (s)={y}, Station={closest_station}")
                     self.clicked_points.append((x, closest_offset, y, closest_station)) # will update later but for plotting purposes use x
 
                     # Add point to DataFrame
+                    x /= 1000
                     new_row = pd.DataFrame({
                         'Distance (km)': [x],
                         'Offset (m)': [closest_offset],
@@ -126,21 +133,22 @@ class spicey_plotter:
                     # Iterate through specific stations and offsets to find the closest ones
                     find_closest_offset = lambda x: min(
                         [tr for j,tr in enumerate(self.stream)],
-                    key=lambda tr: abs(tr.stats.distance / 1e3 - x)
+                    key=lambda tr: abs(tr.stats.distance - x)
                     ).stats.distance 
                     
                     find_closest_station = lambda x: min(
                         [tr for j,tr in enumerate(self.stream)],
-                    key=lambda tr: abs(tr.stats.distance / 1e3 - x)
+                    key=lambda tr: abs(tr.stats.distance - x)
                     ).stats.station
                     
-                    closest_offset = int(find_closest_offset(y)) # in m 
+                    closest_offset = y#int(find_closest_offset(y)) # in m 
                     closest_station = find_closest_station(y)
                     
                     print(f"Added point at: Distance (km)={y}, Offset (m)={closest_offset}, Travel time (s)={x}, Station={closest_station}")
                     self.clicked_points.append((x, closest_offset, y, closest_station)) # will update later but for plotting purposes use x
 
                     # Add point to DataFrame
+                    x /= 1000
                     new_row = pd.DataFrame({
                         'Distance (km)': [y],
                         'Offset (m)': [closest_offset],
@@ -160,8 +168,8 @@ class spicey_plotter:
                 self.update_scatter_plot()
 
                 # Update scatter plot and refit polynomial if it was previously fitted
-                if self.has_poly_fit:
-                    self.fit_polynomial()
+                if self.has_parabola_fit:
+                    self.fit_parabola()
 
                 # Update scatter plot and refit traveltime curve if it was previously fitted
                 if self.has_hwi_fit:
@@ -194,8 +202,8 @@ class spicey_plotter:
                     self.update_scatter_plot()
                     
                     # Update scatter plot and refit polynomial if it was previously fitted
-                    if self.has_poly_fit:
-                        self.fit_polynomial()
+                    if self.has_parabola_fit:
+                        self.fit_parabola()
 
                     # Update scatter plot and refit polynomial if it was previously fitted
                     if self.has_hwi_fit:
@@ -241,8 +249,8 @@ class spicey_plotter:
             self.update_scatter_plot()
 
             # Refit polynomial if it was previously fitted
-            if self.has_poly_fit:
-                self.fit_polynomial()
+            if self.has_parabola_fit:
+                self.fit_parabola()
                 
             if self.has_hwi_fit:
                 # Check if traveltime_df exists before calling
@@ -253,8 +261,8 @@ class spicey_plotter:
                          
         # Fit polynomial when 'f' is pressed
         elif event.key == 'f':
-            self.fit_polynomial()
-            self.has_poly_fit = False  # Prevent automatic refitting
+            self.fit_parabola()
+            self.has_parabola_fit = False  # Prevent automatic refitting
 
             
         # Plot fitted curve when 'p' is pressed
@@ -440,8 +448,8 @@ class spicey_plotter:
             self.update_scatter_plot()
             
             # Refit polynomial if it was previously fitted
-            if self.has_poly_fit:
-                self.fit_polynomial()
+            if self.has_parabola_fit:
+                self.fit_parabola()
 
 
     def add_points_from_list(self, points_list):
@@ -465,71 +473,106 @@ class spicey_plotter:
                 self.add_point(point[0], point[2], point[3], point[1])
             else:
                 print(f"Invalid point format: {point}. Expected (distance_km, travel_time_s) or (distance_km, offset_m, travel_time_s, station)")
+              
+
+    def fit_parabola(self, t0_guess=None, v_guess=3850, zero_offset_tol=1.0):
+        """
+        Fit the small-spread parabolic approximation of a reflection hyperbola
+        for a horizontal reflector to the currently clicked point using 
+        t(x) = sqrt(t0^2 + (x/V)^2), valid when offset is not large relative
+        to reflector depth. Check the fitted result against your actual
+        offset range before trusting V at large offsets.
     
-            
-
-    def fit_polynomial(self):
-        """
-        Fit a 3rd order polynomial to the user-clicked points and display the curve
-
-        Parameters:
-        -------------
-        None
+        Assumes self.clicked_points currently holds ONLY reflection picks
+    
+        Parameters
+        ----------
+        t0_guess : float, optional
+        Initial guess for zero-offset time. If not given, REQUIRES a
+        clicked point within zero_offset_tol metres of zero offset
+        (the source location) and uses its travel time 
+        v_guess : float
+        Initial guess for velocity (m/s). Default 3850 (ice P-wave).
+        zero_offset_tol : float
+        Maximum distance (m) from zero offset a point can be to count
+        as being at the source location for determining t0_guess.    
         
-        Requirements:
+        Requirements
         -------------
-        - Minimum 4 points needed (3rd order polynomial has 4 coefficients)
-        - Points must have valid x,y coordinates
-        - matplotlib figure must be available for plotting  
-        
-        Returns:
+        Minimum 3 points needed (parabola has 3 coefficients)
+    
+        Returns
         --------
-
-        """
+        dict or None
+            """
         
-        if len(self.clicked_points) < 4:
-            print("Need at least 4 points to fit a 3rd order polynomial")
-            return
-            
+        if len(self.clicked_points) < 3:
+            print("Need at least 3 points to fit a parabola")
+            return None
+    
         try:
-            # Extract x and y coordinates from clicked points
-            x_points, _, y_points, _ = zip(*self.clicked_points)
-            
-            # Convert to numpy arrays
-            x = np.array(x_points)
-            y = np.array(y_points)
-            
-            # Sort points by x-coordinate
+            _, x_points, y_points, _ = zip(*self.clicked_points)
+            x = np.array(x_points, dtype=float)
+            y = np.array(y_points, dtype=float)
+    
             idx = np.argsort(x)
             x = x[idx]
             y = y[idx]
             
-            # Fit 3rd order polynomial
-            poly = Polynomial.fit(x, y, 3)
-            coefs = poly.coef
-            
-            # Create a smooth curve for plotting
-            x_smooth = np.linspace(min(x), max(x), 100)
-            y_smooth = poly(x_smooth)
-            
-            # Plot the curve
-            if hasattr(self, 'poly_line') and self.poly_line:
-                self.poly_line.remove()
-            
-            self.poly_line = self.ax.plot(x_smooth, y_smooth, color='indianred', linewidth=2, zorder=4)[0]
-            
-            # Ensure display of polynomial fit as figure updates
-            self.has_poly_fit = True
-            
-            # Add the polynomial coefficients to the class for later use
-            self.poly_coefs = coefs
+            def hyperbola(x, t0, V):
+                return np.sqrt(t0**2 + (x / V)**2)    
 
-            # Check figure status and redraw figure
+            if t0_guess is None:
+                near_zero_idx = np.argmin(np.abs(x))
+                if np.abs(x[near_zero_idx]) > zero_offset_tol:
+                    print(f"No clicked point within {zero_offset_tol}m of zero offset "
+                          f"(closest is at x={x[near_zero_idx]:.1f}m). "
+                          f"Cannot auto-determine t0_guess -- either add a pick near "
+                          f"the source, or pass t0_guess explicitly.")
+                    return None
+                t0_guess = y[near_zero_idx]
+                print(f"Using t0_guess={t0_guess:.4f}s from pick at x={x[near_zero_idx]:.1f}m")
+
+    
+            popt, pcov = curve_fit(
+                hyperbola, x, y,
+                p0=[t0_guess, v_guess],
+                bounds=([0, 0], [np.inf, np.inf]))
+            
+            t0, velocity = popt
+            perr = np.sqrt(np.diag(pcov))  # 1-sigma parameter uncertainties
+            
+    
+            x_smooth = np.linspace(min(x), max(x), 100)
+            y_smooth = y_smooth = hyperbola(x_smooth, t0, velocity)
+    
+            if hasattr(self, 'parabola_line') and self.parabola_line:
+                self.parabola_line.remove()
+    
+            self.parabola_line = self.ax.plot(
+                x_smooth, y_smooth, color='indianred', linewidth=2,
+                linestyle='-', zorder=4, label='Parabolic NMO fit'
+            )[0]
+    
+            self.has_parabola_fit = True
+            self.t0_reflection = t0
+            self.v_nmo = velocity
+    
+            print(f"Parabolic fit: t0 = {t0:.4f}")
+            if velocity is not None:
+                print(f"NMO velocity V = {velocity:.1f} m/s "
+                      f"(vs. expected 3850 m/s for ice)")
+                print(f"Bedrock depth estimate (h = V*t0/2, uniform-velocity "
+                      f"assumption): {velocity * t0 / 2:.1f} m")
+    
             if hasattr(self, 'fig') and self.fig is not None and not self.figure_closed:
-                self.ax.figure.canvas.draw_idle()  # Non-blocking, safe
-                
+                self.ax.figure.canvas.draw_idle()
+    
+            return {'t0': t0, 'velocity': velocity}
+    
         except Exception as e:
-            print(f"Error fitting polynomial: {str(e)}")
+            print(f"Error fitting parabola: {str(e)}")
+            return None
                         
 
     def plot_traveltime_curve(self):
@@ -579,17 +622,17 @@ class spicey_plotter:
             })
             polyfit_df.to_csv(self.outfile + '-fitted-curve.csv', index=False)
 
-            xmodel /= 1000 # m to km
+            # xmodel /= 1000 # m to km
             
             # Plot the curve
             if hasattr(self, 'fitted_line') and self.fitted_line:
                 self.fitted_line.remove()
             
             if self.orientation == 'vertical':
-                self.fitted_line = self.ax.plot(xmodel, ttmodel, color='goldenrod', linewidth=2, zorder=4)[0]
+                self.fitted_line = self.ax.plot(xmodel, ttmodel, color='indianred', linewidth=2, zorder=4)[0]
             
             elif self.orientation == 'horizontal':
-                self.fitted_line = self.ax.plot(ttmodel, xmodel, color='goldenrod', linewidth=2, zorder=4)[0]
+                self.fitted_line = self.ax.plot(ttmodel, xmodel, color='indianred', linewidth=2, zorder=4)[0]
             
             # Ensure display of fitted curve as figure updates
             self.has_hwi_fit = True
@@ -895,17 +938,17 @@ class spicey_plotter:
             self.scatter_plot.remove()
         
         if self.clicked_points:
-            x, _, y, _ = zip(*self.clicked_points)
+            _, x, y, _ = zip(*self.clicked_points)
             self.scatter_plot = self.ax.scatter(x, y, c='goldenrod', marker='*', s=200, zorder=5)
                 
         else:
             self.scatter_plot = None
             
             # If there are no points, do not plot polynomial fit
-            if hasattr(self, 'poly_line') and self.poly_line:
-                self.poly_line.remove()
-                self.poly_line = None
-                self.has_poly_fit = False
+            if hasattr(self, 'parabola_line') and self.parabola_line:
+                self.parabola_line.remove()
+                self.parabola_line = None
+                self.has_parabola_fit = False
 
             # If there is no traveltime dataframe, do not plot fitted traveltime curve
             if hasattr(self, 'fitted_line') and self.fitted_line:
@@ -935,14 +978,15 @@ class spicey_plotter:
         self.scatter_plot = None
         self.selected_point = None
         self.points_df = pd.DataFrame(columns=['Distance (km)', 'Offset (m)', 'Travel time (s)', 'Station'])
-        self.poly_line = None
-        self.has_poly_fit = False
+        self.parabola_line = None
+        self.has_parabola_fit = False
         self.fitted_line = None
         self.has_hwi_fit = False
         self.zero_time_line = None
         self.figure_closed = False
         
-    def SeismicWigglePlotter(self, stream, outfile=None, scale_factor=1.0, orientation='vertical', input_points=None, traveltime_df=None):
+    def SeismicWigglePlotter(self, stream, outfile=None, orientation='vertical', 
+                             input_points=None, traveltime_df=None, interactive_plot=True):
         """
         Create an interactive seismic trace lineup plot for first break picking
         that supports both individual and stacked trace visualization
@@ -1024,7 +1068,12 @@ class spicey_plotter:
         self.outfile = outfile
         self.orientation = orientation
         self.traveltime_df = traveltime_df
-        
+
+        # If input_points is a pandas DataFrame format
+        if self.traveltime_df is not None and not self.traveltime_df.empty:
+            print("Input DataFrame has {len(self.traveltime_df)} points to load")
+            self.has_hwi_fit = True
+            
         # Separate stacked traces from individual traces 
         stacked_stream = Stream()
         base_stream = Stream()
@@ -1033,7 +1082,12 @@ class spicey_plotter:
                 stacked_stream.append(tr)  
             else:
                 base_stream.append(tr)
-                  
+        
+        # Sort by signed distance for proper left-to-right display
+        base_stream.traces.sort(key=lambda tr: tr.stats.distance)
+        if stacked_stream:
+            stacked_stream.traces.sort(key=lambda tr: tr.stats.distance)     
+            
         # Get unique stations for labeling
         unique_stations = set()
         for tr in self.stream:
@@ -1070,30 +1124,25 @@ class spicey_plotter:
             except Exception as e:
                 print(f"Error loading from CSV: {e}")
                 raise
-    
+                
         elif input_points is None:
             print("No input points provided")
             
         # Invalid input data type
         else:
             raise TypeError(f"Invalid input_points type: {type(input_points)}")
-        
-                
-        # # If input_points is a pandas DataFrame format
-        # if self.traveltime_df.empty:
-        #     print("Input DataFrame is empty - no points to load")
-        #     return          
             
         ### Setup figure to plot ###
         self.fig = plt.figure(figsize=(35,10))   
+        
+        scale_factor = 1.0
         
         plot_args = {
             'type': 'section',
             'method': 'full',
             'show': False,
             'orientation': orientation,
-            'offset_min': -0.025,
-            'minplot_dx': 10,
+            'offset_min': None, 
             'fig': self.fig,
             'scale': scale_factor  
         }
@@ -1114,15 +1163,15 @@ class spicey_plotter:
                 tr.data /= numtr
 
             # Create the plot frame with section method 
-            base_stream.plot(**plot_args, linewidth=2, color='black')                                            
-            stacked_stream.plot(**plot_args, linewidth=4, color='indianred')
+            base_stream.plot(**plot_args, linewidth=1.5, color='black')                                            
+            stacked_stream.plot(**plot_args, linewidth=2, color='indianred')
              
             self.ax = self.fig.axes[0]
             self.ax.set_autoscale_on(False)
 
             legend_elements = [
-                Line2D([0], [0], color='black', lw=4, label='Individual'),
-                Line2D([0], [0], color='indianred', lw=2, label='Stacked')
+                Line2D([0], [0], color='black', lw=1.5, label='Individual'),
+                Line2D([0], [0], color='indianred', lw=1.5, label='Stacked')
             ]
             self.ax.legend(handles=legend_elements, loc='upper right', fontsize=20)
                 
@@ -1130,14 +1179,14 @@ class spicey_plotter:
         elif base_stream and not stacked_stream:
             print("Only individual traces are available to display")
 
-            base_stream.plot(**plot_args, linewidth=4, color='black')
+            base_stream.plot(**plot_args, linewidth=1.5, color='black')
             self.ax = self.fig.axes[0]
             self.ax.set_autoscale_on(False)
 
         elif stacked_stream and not base_stream:
             print("Only stacked traces are available to display")
 
-            stacked_stream.plot(**plot_args, linewidth=4, color='black')
+            stacked_stream.plot(**plot_args, linewidth=1.5, color='black')
             self.ax = self.fig.axes[0]
             self.locked_xlim, self.locked_ylim = self.ax.get_xlim(), self.ax.get_ylim()
 
@@ -1148,8 +1197,10 @@ class spicey_plotter:
             self.ax.invert_yaxis()
             self.ax.tick_params(axis='both', which='major', labelsize=20)
             self.ax.xaxis.label.set_size(20)
-            self.ax.set_xlim(left=-0.025)
+            # self.ax.set_xlim(left=-0.025)
             self.ax.yaxis.label.set_size(20)
+            self.ax.set_xlabel('Offset (m)')
+            self.ax.set_ylabel('Time (s)')
             transform = blended_transform_factory(self.ax.transData, self.ax.transAxes)    
                         
             # Create twin axis for top labels
@@ -1157,11 +1208,11 @@ class spicey_plotter:
             ax2.set_xlim(self.ax.get_xlim())
             
             # Set xticks at trace locations
-            xticks = [tr.stats.distance / 1e3 for tr in self.stream]
+            xticks = [tr.stats.distance for tr in self.stream]
             ax2.set_xticks(xticks)
             
             # Create marker labels (• for source, ▼ for receivers)
-            labels = ['●' if int(tr.stats.distance) == 0 else '▼' for tr in self.stream]
+            labels = ['●' if round(tr.stats.distance, 1) == 0 else '▼' for tr in self.stream]
             ax2.set_xticklabels(labels, fontsize=20)
     
             # Color the markers
@@ -1175,8 +1226,10 @@ class spicey_plotter:
             # Station labels added to offset axis
             self.ax.tick_params(axis='both', which='major', labelsize=20)
             self.ax.yaxis.label.set_size(20)
-            self.ax.set_ylim(bottom=-0.025)
+            # self.ax.set_ylim(bottom=-0.025)
             self.ax.xaxis.label.set_size(20)
+            self.ax.set_xlabel('Offset (m)')
+            self.ax.set_ylabel('Time (s)')
             transform = blended_transform_factory(self.ax.transData, self.ax.transAxes)    
                         
             # Create twin axis for top labels
@@ -1184,13 +1237,13 @@ class spicey_plotter:
             ax2.set_ylim(self.ax.get_ylim())
             
             # Set yticks at trace locations
-            yticks = [tr.stats.distance / 1e3 for tr in self.stream]
+            yticks = [tr.stats.distance for tr in self.stream]
             ax2.set_yticks(yticks)
             
             # Create marker labels (• for source, ▼ for receivers)
             labels = ['●' if int(tr.stats.distance) == 0 else '▼' for tr in self.stream]
             ax2.set_yticklabels(labels, fontsize=20)
-    
+            
             # Color the markers
             for tick in ax2.get_yticklabels():
                 if tick.get_text() == '▼':
@@ -1250,17 +1303,18 @@ class spicey_plotter:
             filename = self.outfile+".png"
             self.fig.savefig(filename, dpi=300, bbox_inches='tight')
             print(f"Figure saved as {filename}")
-            
-        print("\nInteractive Plot Instructions:")
-        print("- Double left-click: Add point")
-        print("- Single left-click: Select point")
-        print("- Right-click: Remove nearest point")
-        print("- Press DELETE: Remove selected point")
-        print("- Press 'f': Fit polynomial to points. If needed, double-click 'f' to reset figure scale.")
-        print("- Press 'p': Plot fitted traveltime curve. If needed, double-click 'p' to reset figure scale.")
-        print("- Press 'r': Rescale main axis")
-        print("- Press SPACEBAR when finished to save and continue")
         
+        if interactive_plot:
+            print("\nInteractive Plot Instructions:")
+            print("- Double left-click: Add point")
+            print("- Single left-click: Select point")
+            print("- Right-click: Remove nearest point")
+            print("- Press DELETE: Remove selected point")
+            print("- Press 'f': Fit polynomial to points. If needed, double-click 'f' to reset figure scale.")
+            print("- Press 'p': Plot fitted traveltime curve. If needed, double-click 'p' to reset figure scale.")
+            print("- Press 'r': Rescale main axis")
+            print("- Press SPACEBAR when finished to save and continue")
+            
         # Connect the click event to the handler
         self.fig.canvas.mpl_connect('button_press_event', self.on_click)
         self.fig.canvas.mpl_connect('key_press_event', self.on_key)
@@ -1284,4 +1338,3 @@ class spicey_plotter:
             
         # Return the DataFrame with the clicked points
         return self.points_df
-
